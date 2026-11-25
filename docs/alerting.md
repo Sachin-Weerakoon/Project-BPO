@@ -36,11 +36,13 @@ Until Prometheus exists, cluster alerts are **checked by hand** once a day (sect
 
 | Alert | Condition | For | Severity | First action |
 |---|---|---|---|---|
-| `SiteDown` | `/health` not 200 from UptimeRobot | 2 checks (10 min) | critical | `kubectl get pods -n remotebpo`, ingress, node status |
+| `SiteDown` | `/health` not 200 from UptimeRobot (the ingress sends exact `/health` to the api, PR #18) | 2 checks (10 min) | critical | `kubectl get pods -n remotebpo`, ingress, node status |
+| `NodeNotReady` | a node is `NotReady` (staging has only 1-2 free VMs, so a node down = everything down) | 5 min | critical | `kubectl get nodes`, then the Oracle Cloud console (instance stopped or reclaimed?) |
 | `WebDown` | home page not 200 | 2 checks | critical | `kubectl logs -n remotebpo -l app=web --tail=100` |
 | `ApiNotReady` | an api pod `READY 0/1` (`/ready` fails: MongoDB or Redis down) | 5 min | critical | `kubectl describe pod`, Atlas status and Network Access (cluster IP allowed?), Redis pod |
 | `CrashLoop` | a pod restarted > 3 times in 15 min | 15 min | critical | `kubectl logs <pod> --previous` |
 | `TlsExpiresSoon` | certificate expires in < 14 days | - | warning | check cert-manager `kubectl get certificate -A` |
+| `OracleIdleReclaim` | Oracle may reclaim Always Free instances that stay idle with very low CPU for a long time; a quiet staging cluster can look idle | - | warning (standing) | watch Oracle Cloud notification emails; check `kubectl get nodes` after quiet periods |
 
 ### Errors and speed (from logs now, Prometheus later)
 
@@ -91,10 +93,12 @@ No passwords, tokens, connection strings or personal data in alert messages.
 ## 5. Daily manual check (until Prometheus, 5 minutes)
 
 ```bash
+kubectl get nodes                                # all Ready
 kubectl get pods -n remotebpo                    # all READY, RESTARTS not growing
 kubectl get hpa -n remotebpo                     # replicas below the max
 kubectl top pods -n remotebpo                    # memory well below limits
 kubectl get jobs -n remotebpo                    # last backup job 1/1
+kubectl get events -n remotebpo --field-selector type=Warning   # failed probes, image pull errors
 ```
 
 Plus: UptimeRobot dashboard green, healthchecks.io green, Atlas metrics (connections, storage).
@@ -104,6 +108,8 @@ Plus: UptimeRobot dashboard green, healthchecks.io green, Atlas metrics (connect
 1. **Acknowledge** in the group: "I'm looking at SiteDown".
 2. Do the **first action** from the table. Use `requestId` from the logs to follow a failing request.
 3. Fix or roll back: `kubectl rollout undo deployment/api -n remotebpo` if it started after a deploy.
+   This fixes the cluster now, but the next CI deploy would apply the bad image again: also revert the commit in Git,
+   or pin the previous image tag in the staging overlay, until the fix is merged.
 4. Post **resolved** with one line: cause and fix.
 5. If it was critical: short write-up in `docs/runbooks/` (what, why, how to prevent).
 
