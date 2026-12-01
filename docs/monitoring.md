@@ -65,9 +65,12 @@ services:
 | TLS certificate | < 14 days left | uptime tool certificate check, cert-manager status |
 | PostgreSQL (Supabase) | connections near the plan limit, slow queries, database size near the free limit | **Supabase dashboard** (Reports, Query Performance). Server settings like `log_min_duration_statement` may not be changeable on the managed plan |
 
-## 5. App metrics (later, after MVP)
+## 5. App metrics
 
-- Requests per minute, error rate (5xx %), p95 `durationMs`: first from logs, then `/metrics` (Prometheus format, `prom-client`) if we add Grafana.
+- **Now (from logs):** the Grafana dashboard [`infra/monitoring/dashboards/remotebpo-api.json`](../infra/monitoring/dashboards/remotebpo-api.json)
+  shows requests per minute, 5xx error rate, p50/p95 response time, status codes, failed logins, busiest routes and recent errors,
+  all from the logs in Grafana Cloud Logs. How to import and read it: [dashboards.md](dashboards.md).
+- **Later (after MVP):** `/metrics` (Prometheus format, `prom-client`) for metrics that logs cannot give (memory, event loop).
 - `/metrics` must **not** be public: not in the ingress, only reachable inside the cluster.
 - Later: Prometheus finds the api pods through **Kubernetes service discovery** (placeholders in `infra/monitoring/`).
 
