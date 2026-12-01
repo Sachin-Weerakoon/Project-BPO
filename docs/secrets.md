@@ -1,7 +1,7 @@
 # Secrets management
 
 - **Owner:** Suvethica (with Navod for security review, Dumindu for CI, Dulieka for cloud)
-- **Status:** v4 (Day 5). Staging follows [ADR 0002 v3](decisions/0002-cloud-platform.md): **k3s (Kubernetes) on Oracle Cloud free VMs + Supabase PostgreSQL** (proposed, waiting for the lead). Earlier options are kept in section 10.
+- **Status:** v5 (Day 10). Staging: **k3s (Kubernetes) on Oracle Cloud free VMs** ([ADR 0002](decisions/0002-cloud-platform.md)) with **MongoDB Atlas**, matching what is merged (Docker Compose, Kubernetes config, ADR 0003). The final database choice is still open with the lead: if it changes, update sections 2, 4 and 8. Earlier options are kept in section 10.
 
 ## 1. Rules
 
@@ -21,12 +21,8 @@
 | `APP_URL` | api | no | `.env` | ConfigMap `api-config` |
 | `CORS_ORIGIN` | api | no | `.env` | ConfigMap `api-config` |
 | `LOG_LEVEL` | api | no | `.env` | ConfigMap `api-config` |
-| `DATABASE_URL` | api | **yes** (DB password) | `.env` (local Postgres) | Secret `api-secrets`: Supabase **pooler** URL |
-| `DATABASE_DIRECT_URL` | migrations only | **yes** | `.env` (same as `DATABASE_URL`) | Secret `api-secrets`: Supabase **direct** URL (migrations need it, the pooler does not support them) |
-| `POSTGRES_USER`, `POSTGRES_DB` | local postgres container | no | `.env` | not used (Supabase) |
-| `POSTGRES_PASSWORD` | local postgres container | **yes** (dev only) | `.env` | not used (Supabase) |
-| `SUPABASE_URL` | api | no | `.env` (empty if not used) | ConfigMap `api-config` |
-| `SUPABASE_SERVICE_ROLE_KEY` | api only, if it uses the Supabase client | **yes**: full database access, bypasses RLS | `.env` (empty if not used) | Secret `api-secrets`. **Never** in `web`, never `NEXT_PUBLIC_` |
+| `MONGODB_URI` | api, seed script | **yes** (DB password) | `.env`: local MongoDB from Docker Compose (`admin` / `devpassword`, local only) | Secret `api-secrets`: Atlas URI `mongodb+srv://...?maxPoolSize=10` |
+| `MONGO_USERNAME`, `MONGO_PASSWORD` | local `mongodb` container (Docker Compose) | dev only | `.env` (must match `MONGODB_URI`) | not used (Atlas) |
 | `REDIS_URL` | api | **yes** if it has a password | `.env` (local Redis) | Secret `api-secrets` (in-cluster `redis://redis:6379`) |
 | `JWT_ACCESS_SECRET` | api | **yes** | `.env` (generate your own) | Secret `api-secrets` |
 | `JWT_REFRESH_SECRET` | api | **yes** | `.env` (generate your own) | Secret `api-secrets` |
@@ -36,8 +32,6 @@
 | `S3_BUCKET`, `S3_REGION`, `S3_ENDPOINT` | api | no | `.env` | ConfigMap `api-config` |
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | api | **yes** | `.env` (local MinIO only) | Secret `api-secrets` (object storage keys) |
 | `NEXT_PUBLIC_API_URL` | web (browser) | no | `.env` | build argument per environment |
-
-The Supabase **anon** key is not used: Supabase is the database only (ADR 0002 assumption A1). If we start using Supabase Auth or Storage, add it here first.
 
 Adding a variable: add it to `.env.example` and to this table **in the same PR**, and say in the PR whether it is a secret.
 
@@ -65,14 +59,13 @@ The API Deployment loads both with `envFrom` (already in `infra/k8s/base/api.yam
 | Only who needs it can read it | the CI service account can manage Secrets in `remotebpo` only. Team members do not need `get secrets`. Pods outside `api` do not mount `api-secrets` |
 | Not shown by mistake | never run `kubectl get secret api-secrets -o yaml` while sharing a screen. Check names only: `kubectl get secrets -n remotebpo` |
 | Not lost if the cluster is lost | the real values live in GitHub Actions secrets (source of truth). A rebuilt cluster gets them on the next deploy |
-| Separate from local | staging has its **own** JWT secrets and its **own** Supabase project and database password |
+| Separate from local | staging has its **own** JWT secrets and its **own** Atlas database user and password |
 
 **How the pipeline creates it** (Dumindu's deploy job):
 
 ```bash
 kubectl -n remotebpo create secret generic api-secrets \
-  --from-literal=DATABASE_URL="$DATABASE_URL" \
-  --from-literal=DATABASE_DIRECT_URL="$DATABASE_DIRECT_URL" \
+  --from-literal=MONGODB_URI="$MONGODB_URI" \
   --from-literal=JWT_ACCESS_SECRET="$JWT_ACCESS_SECRET" \
   --from-literal=JWT_REFRESH_SECRET="$JWT_REFRESH_SECRET" \
   --from-literal=REDIS_URL="$REDIS_URL" \
@@ -85,10 +78,11 @@ kubectl -n remotebpo create secret generic api-secrets \
 **Updating a secret:** change it in GitHub (**Settings → Environments → staging**), re-run the deploy, then
 `kubectl -n remotebpo rollout restart deployment/api` (pods read env variables only at start-up).
 
-**Supabase database:**
-- `DATABASE_URL` uses the **connection pooler** (port `6543`) so many API pods share a few database connections. Migrations use `DATABASE_DIRECT_URL`.
-- Both require SSL (`sslmode=require`). Use a strong generated database password.
-- If our plan supports network restrictions, allow only the cluster's outgoing IP.
+**MongoDB Atlas:**
+- One **database user per environment** (staging has its own), with `readWrite` on the `remotebpo` database only, not an Atlas admin user.
+- `MONGODB_URI` ends with `maxPoolSize=10`, so 4 api pods stay well within the free cluster's connection limit (PR #10).
+- **Network Access** allows only the cluster's outgoing IP, never `0.0.0.0/0` (temporary rules must have an expiry date).
+- Atlas always uses TLS for `mongodb+srv://` connections. Use a long generated password.
 
 **`NEXT_PUBLIC_*` values** are not secrets. They are passed as build arguments when the web image is built.
 
@@ -109,7 +103,7 @@ kubectl -n remotebpo create secret generic api-secrets \
 
 ## 7. If a secret leaks
 
-1. **Rotate it now**: create a new value (new JWT secret, new Supabase database password, new SMTP password), update it in GitHub Actions secrets (or your local `.env`).
+1. **Rotate it now**: create a new value (new JWT secret, new Atlas database user password, new SMTP password), update it in GitHub Actions secrets (or your local `.env`).
 2. Re-run the deploy and `kubectl rollout restart deployment/api` so pods use the new value. (A new JWT secret signs everyone out: expected.)
 3. Remove it from the code in a PR. It stays in Git history, which is why step 1 comes first.
 4. Tell the team channel and Navod: what leaked, when, and what was rotated.
@@ -120,19 +114,19 @@ kubectl -n remotebpo create secret generic api-secrets \
 | Secret | Rotate |
 |---|---|
 | JWT secrets | on any suspected leak, and before production launch |
-| Supabase database password | every 90 days, or when someone leaves the project (reset in Supabase: Project Settings → Database) |
-| `SUPABASE_SERVICE_ROLE_KEY` (if used) | on any suspected leak |
+| Atlas database user password | every 90 days, or when someone leaves the project (Atlas: Database Access → Edit → Edit Password) |
 | `KUBECONFIG_STAGING` service account token | when someone leaves the DevOps team |
 | SMTP password | when the provider or a team member changes |
 
 ## 9. Open items
 
-- [ ] Lead confirms ADR 0002 v3 (k3s + Supabase). If it changes, update sections 2, 4 and 5.
+- [ ] Lead confirms the database (MongoDB Atlas) and ADR 0002 (k3s). If either changes, update sections 2, 4, 5 and 8.
 - [ ] Dulieka: k3s installed with `--secrets-encryption`, deploy-only service account for CI.
 - [ ] Dumindu: deploy job creates `api-secrets` (section 4) and uses the `staging` environment.
-- [ ] Navod reviews this document, the Kubernetes Secret access (RBAC) and the Supabase key handling.
+- [ ] Navod reviews this document, the Kubernetes Secret access (RBAC) and the Atlas user permissions.
 
 ## 10. Earlier options (kept for reference)
 
 - **Single VM + Docker Compose (ADR v2):** secrets in `/opt/remotebpo/.env` on the VM, owner `deploy`, permissions `600`, SSH key-only access.
+- **Supabase PostgreSQL (ADR 0002 v3):** `DATABASE_URL` (pooler, port 6543) for the app and `DATABASE_DIRECT_URL` for migrations, both in `api-secrets`; `SUPABASE_SERVICE_ROLE_KEY` server-only. See this file's Git history.
 - **AWS (ADR option E):** AWS SSM Parameter Store (SecureString) per secret, injected by the ECS task definition (`valueFrom`), GitHub Actions deploys with OIDC.
