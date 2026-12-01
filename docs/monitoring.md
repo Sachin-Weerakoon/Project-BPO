@@ -49,10 +49,11 @@ services:
       interval: 30s
 ```
 
-## 3. Uptime monitoring (later, staging)
+## 3. Uptime monitoring (staging)
 
-- **UptimeRobot free** (or Better Stack free): check `https://<staging-domain>/health` and the web home page every 5 minutes.
-- Alert to the team email / WhatsApp group when down for 2 checks in a row.
+- **UptimeRobot free**: keyword check on `https://<staging-domain>/health` (`"status":"ok"`) and the web home page every 5 minutes, alert after 2 failed checks.
+- **Our check script** (`infra/monitoring/uptime/check-staging.sh`): every 15 minutes in GitHub Actions and after each deploy. It also checks the TLS certificate (not in UptimeRobot's free plan) and that `/ready` and `/metrics` are not public.
+- Setup and what to do when a check fails: [runbooks/uptime-checks.md](runbooks/uptime-checks.md).
 
 ## 4. Cluster and database metrics (later)
 

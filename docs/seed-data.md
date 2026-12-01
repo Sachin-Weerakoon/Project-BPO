@@ -36,16 +36,53 @@ node src/seed/run.js --reset    # remove the seed data
 SEED=7 SEED_CANDIDATES=100 node src/seed/run.js
 ```
 
-It reads `MONGODB_URI` from the root `.env` (local default: `mongodb://127.0.0.1:27017/remotebpo`).
-Suggested `package.json` scripts: `"seed": "node src/seed/run.js"`, `"seed:reset": "node src/seed/run.js --reset"`.
+It reads `MONGODB_URI` from the root `.env`. Suggested `package.json` scripts: `"seed": "node src/seed/run.js"`, `"seed:reset": "node src/seed/run.js --reset"`.
 
-Staging (only with the team's OK, fake data only):
+## 4. Loading seed data, step by step
+
+### 4.1 Your laptop (Docker Compose)
 
 ```bash
-NODE_ENV=production SEED_ENV=staging SEED_ALLOW_REMOTE=yes MONGODB_URI=<staging uri> node src/seed/run.js
+cp .env.example .env                  # once; MONGODB_URI already matches the compose MongoDB user
+docker compose up -d mongodb          # wait until `docker compose ps` shows "healthy"
+cd apps/api && npm install            # once
+node src/seed/run.js                  # 36 users, 5 companies, 20 jobs, 30 profiles, about 40 applications
 ```
 
-## 4. For the models (Sathsarani)
+Check it worked:
+
+```bash
+docker compose exec mongodb mongosh -u admin -p devpassword --authenticationDatabase admin remotebpo \
+  --quiet --eval 'db.users.countDocuments({ email: /@seed\.remotebpo\.test$/ })'    # 36
+```
+
+An error ending in `requires authentication` (e.g. `Command update requires authentication`) means `MONGODB_URI` in your `.env` has no user:
+copy it again from `.env.example` (local MongoDB has a password since Docker Compose was added).
+
+### 4.2 Local Kubernetes (Docker Desktop, `infra/k8s/overlays/local`)
+
+Run the seed inside the running api pod, so it uses the same image and `MONGODB_URI`:
+
+```bash
+kubectl -n remotebpo exec deploy/api -- env SEED_ENV=staging node src/seed/run.js
+```
+
+`SEED_ENV=staging` is needed because the cluster runs with `NODE_ENV=production`. The local MongoDB (`mongo`) counts as local, so no other flag is needed.
+
+### 4.3 Staging (MongoDB Atlas), only with the team's OK
+
+Fake data only, and say in the team channel before and after.
+
+```bash
+kubectl -n remotebpo exec deploy/api -- env SEED_ENV=staging SEED_ALLOW_REMOTE=yes node src/seed/run.js
+kubectl -n remotebpo exec deploy/api -- env SEED_ENV=staging SEED_ALLOW_REMOTE=yes node src/seed/run.js --reset   # remove it again
+```
+
+- The api image must include `src/seed` (copy the whole `src` folder in the Dockerfile).
+- Atlas free storage is small: check the size in Atlas after seeding, and use `--reset` when the data is no longer needed.
+- The seed command does not print `MONGODB_URI` or any secret.
+
+## 5. For the models (Sathsarani)
 
 - Collection names follow Mongoose defaults for the planned models (`User` -> `users`, `CandidateProfile` -> `candidateprofiles` ...).
   If a model uses another name or field, change `COLLECTIONS` in `run.js` or the field in `fakeData.js`.
@@ -53,7 +90,7 @@ NODE_ENV=production SEED_ENV=staging SEED_ALLOW_REMOTE=yes MONGODB_URI=<staging 
 - The seed writes with the MongoDB driver (no model validation), so after the models exist, add a test that loads
   every seed document into its model and calls `validate()`. That keeps seed data and models in step.
 
-## 5. Tests
+## 6. Tests
 
 ```bash
 node --test src/seed/seed.test.js                                                   # data + safety rules

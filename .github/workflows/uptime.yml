@@ -1,0 +1,30 @@
+# Uptime check for staging, every 15 minutes. Runbook: docs/runbooks/uptime-checks.md
+# Does nothing until the repository variable STAGING_URL is set (Settings -> Secrets and variables -> Actions -> Variables).
+name: Uptime check (staging)
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"   # GitHub may start scheduled runs a few minutes late
+  workflow_dispatch:          # "Run workflow" button for a manual check (e.g. after a deploy)
+
+permissions:
+  contents: read
+
+concurrency:
+  group: uptime-check
+  cancel-in-progress: true
+
+jobs:
+  check:
+    if: vars.STAGING_URL != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: infra/monitoring/uptime
+
+      - name: Check staging
+        env:
+          STAGING_URL: ${{ vars.STAGING_URL }}
+        run: bash infra/monitoring/uptime/check-staging.sh
