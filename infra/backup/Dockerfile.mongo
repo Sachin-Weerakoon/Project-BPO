@@ -1,0 +1,10 @@
+# Backup image for the MongoDB CronJob (mongo-backup.sh / mongo-restore-test.sh).
+# mongodump 100.x works with MongoDB 4.2 to 8.x, so no version matching is needed.
+# Build: docker build -f infra/backup/Dockerfile.mongo -t remotebpo-mongo-backup infra/backup
+FROM alpine:3.21
+RUN apk add --no-cache bash age aws-cli curl mongodb-tools
+COPY mongo-backup.sh mongo-restore-test.sh /usr/local/bin/
+# non-root user with no home and no shell login
+RUN adduser -D -H -u 10001 backup
+USER 10001
+ENTRYPOINT ["/usr/local/bin/mongo-backup.sh"]
