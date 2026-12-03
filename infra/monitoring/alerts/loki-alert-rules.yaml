@@ -1,0 +1,85 @@
+# Log-based alert rules for Grafana Cloud Logs (Loki ruler). Guide: docs/alerting.md section 3 and 7.
+#
+# These run on the logs Alloy already sends (infra/k8s/logging). No Prometheus needed.
+# Labels used: namespace, app, level (labels) and status, duration_ms (structured metadata),
+# exactly as in config.alloy and the dashboard (infra/monitoring/dashboards/remotebpo-api.json).
+#
+# Load: Grafana Cloud -> Alerting -> Alert rules -> New alert rule, data source = the Logs (Loki)
+# data source, paste the expr and copy "for", labels and annotations. Or upload this file with
+# lokitool (see docs/alerting.md section 7).
+#
+# Tested on Loki 3.3 with the ruler: each rule fires on bad test logs and stays quiet on good ones.
+namespace: remotebpo
+groups:
+  - name: remotebpo-api
+    interval: 1m
+    rules:
+      # 5xx share of API responses. Needs at least 20 requests in 5 minutes,
+      # so 1 failed request out of 2 on a quiet staging site does not page anyone.
+      - alert: HighErrorRate
+        expr: |
+          (
+            sum(count_over_time({namespace="remotebpo", app="api"} | status >= 500 [5m]))
+            /
+            sum(count_over_time({namespace="remotebpo", app="api"} | status != "" [5m]))
+          ) > 0.05
+          and
+          sum(count_over_time({namespace="remotebpo", app="api"} | status != "" [5m])) >= 20
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "More than 5% of API requests return 5xx"
+          first_action: "Grafana Explore: {namespace=\"remotebpo\", level=\"error\"}, follow one request_id"
+          runbook: "docs/alerting.md#errors-and-speed"
+
+      # p95 response time over the SRS D.1 target (300 ms)
+      - alert: SlowApi
+        expr: |
+          quantile_over_time(0.95,
+            {namespace="remotebpo", app="api"} | duration_ms != "" | unwrap duration_ms [10m]
+          ) by (app) > 300
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "API p95 response time above 300 ms (SRS D.1)"
+          first_action: "Dashboard panel 'Slow requests (over 1 second)', then Atlas Performance Advisor"
+          runbook: "docs/alerting.md#errors-and-speed"
+
+      # Possible brute force on the login route
+      - alert: LoginFailuresSpike
+        expr: |
+          sum(count_over_time(
+            {namespace="remotebpo", app="api"} | status = 401 | json path | path = "/api/v1/auth/login" [5m]
+          )) > 50
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "More than 50 failed logins in 5 minutes"
+          first_action: "Tell Navod, check rate limiting on /api/v1/auth/login"
+          runbook: "docs/alerting.md#errors-and-speed"
+
+      # Many error lines from any pod (catches errors that are not HTTP 5xx, e.g. a failing job inside the api)
+      - alert: ErrorLogBurst
+        expr: |
+          sum by (app) (count_over_time({namespace="remotebpo", level="error"} [5m])) > 20
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "More than 20 error log lines in 5 minutes from one app"
+          first_action: "Grafana Explore: {namespace=\"remotebpo\", level=\"error\"}"
+          runbook: "docs/alerting.md#errors-and-speed"
+
+  - name: remotebpo-backup
+    interval: 5m
+    rules:
+      # mongo-backup.sh writes JSON lines; a failed run always ends with a level "error" line.
+      # BackupMissing (no heartbeat for 26 h) stays in healthchecks.io: it also catches a job that never started.
+      - alert: BackupFailed
+        expr: |
+          sum(count_over_time({namespace="remotebpo", app="mongo-backup", level="error"} [1h])) > 0
+        for: 0m
+        labels: { severity: critical }
+        annotations:
+          summary: "The MongoDB backup job logged an error in the last hour"
+          first_action: "kubectl logs -n remotebpo job/<name>, then docs/runbooks/backup-restore.md section 8"
+          runbook: "docs/alerting.md#data-safety"

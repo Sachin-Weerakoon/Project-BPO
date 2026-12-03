@@ -1,4 +1,5 @@
-# Placeholder alert rules (draft). Final alerts: Days 11-12.
+# Prometheus alert rules: placeholder for AFTER the MVP (no Prometheus in staging yet).
+# The alerts that run now are log-based: alerts/loki-alert-rules.yaml (guide: docs/alerting.md).
 groups:
   - name: api
     rules:
